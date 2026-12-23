@@ -1,0 +1,148 @@
+name: Render Full MP4 Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: "Resolution scale (1 = 1080x1920 Full HD, 0.75 = 810x1440, 0.5 = 540x960 fast draft)"
+        required: false
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "0.75"
+          - "0.5"
+      crf:
+        description: "Final H.264 CRF quality (lower = higher quality, 18 = visually lossless)"
+        required: false
+        default: "18"
+        type: string
+      gl:
+        description: "Chromium WebGL renderer (swangle recommended on Linux CI)"
+        required: false
+        default: "swangle"
+        type: choice
+        options:
+          - "swangle"
+          - "angle-egl"
+          - "swiftshader"
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "public/**"
+      - "remotion.config.ts"
+      - "package.json"
+      - ".github/workflows/render-preview.yml"
+
+concurrency:
+  group: render-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render-chunk:
+    name: Render Shard ${{ matrix.shard }} (${{ matrix.frames }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 0
+            frames: "0-147"
+          - shard: 1
+            frames: "148-295"
+          - shard: 2
+            frames: "296-443"
+          - shard: 3
+            frames: "444-590"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint and TypeCheck (Shard 0)
+        if: matrix.shard == 0
+        run: npm run lint
+
+      - name: Ensure Remotion headless Chromium
+        run: npx remotion browser ensure
+
+      - name: Render MP4 shard ${{ matrix.shard }}
+        run: |
+          mkdir -p out
+          npx remotion render BollardStory "out/chunk-${{ matrix.shard }}.mp4" \
+            --frames="${{ matrix.frames }}" \
+            --codec=h264 \
+            --crf=14 \
+            --pixel-format=yuv420p \
+            --scale="${{ inputs.scale || '1' }}" \
+            --gl="${{ inputs.gl || 'swangle' }}" \
+            --concurrency=2 \
+            --timeout=120000 \
+            --log=info
+
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.shard }}
+          path: out/chunk-${{ matrix.shard }}.mp4
+          retention-days: 1
+
+  merge-preview:
+    name: Merge Full MP4 Preview
+    needs: render-chunk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download rendered shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          merge-multiple: true
+          path: chunks
+
+      - name: Concatenate shards into seamless MP4
+        run: |
+          mkdir -p out
+          printf "file '%s'\n" \
+            "$PWD/chunks/chunk-0.mp4" \
+            "$PWD/chunks/chunk-1.mp4" \
+            "$PWD/chunks/chunk-2.mp4" \
+            "$PWD/chunks/chunk-3.mp4" > concat.txt
+
+          ffmpeg -y -f concat -safe 0 -i concat.txt \
+            -c:v libx264 -crf "${{ inputs.crf || '18' }}" -preset medium \
+            -pix_fmt yuv420p -movflags +faststart \
+            out/BollardStory-preview.mp4
+
+          ls -lh out/BollardStory-preview.mp4
+          {
+            echo "## BollardStory Full MP4 Preview"
+            echo ""
+            echo "- **Resolution scale:** \`${{ inputs.scale || '1' }}\`"
+            echo "- **CRF:** \`${{ inputs.crf || '18' }}\`"
+            echo "- **GL Renderer:** \`${{ inputs.gl || 'swangle' }}\`"
+            echo ""
+            echo '```'
+            ffprobe -v error -show_entries format=duration,size,bit_rate -show_entries stream=width,height,r_frame_rate,nb_frames,codec_name -of default=noprint_wrappers=1 out/BollardStory-preview.mp4
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Full MP4 Preview Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BollardStory-preview-mp4
+          path: out/BollardStory-preview.mp4
+          retention-days: 14

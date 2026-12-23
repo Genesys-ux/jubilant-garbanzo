@@ -5,3 +5,9 @@ dist
 
 # Ignore the output video from Git but not videos you import into src/.
 out
+reference/
+
+# Ignore unused HDRI / third-party packs to keep CI checkout fast
+public/hdri/polyhaven-qwantani_morning_puresky/
+public/hdri/polyhaven-syferfontein_18d_clear_puresky/
+public/models/blenderkit-733d3762-dce8-4ebd-b03e-dd2e15f74863/
