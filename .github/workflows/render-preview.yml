@@ -113,6 +113,11 @@ jobs:
           merge-multiple: true
           path: chunks
 
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Concatenate shards into seamless MP4
         run: |
           mkdir -p out
